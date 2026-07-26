@@ -6,6 +6,7 @@ import (
 	"io"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -165,4 +166,68 @@ func TestWriteWAVRoundTripsSampleCount(t *testing.T) {
 	if got := wavDurationMS(t, path, 16000); got != 1000 {
 		t.Errorf("wav duration = %dms, want 1000ms", got)
 	}
+}
+
+// tempWAVs is the set of recordings currently sitting in the temporary
+// directory. Recorded audio must never be left there.
+func tempWAVs(t *testing.T) map[string]bool {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(os.TempDir(), "lkj-*.wav"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := make(map[string]bool, len(matches))
+	for _, match := range matches {
+		set[match] = true
+	}
+	return set
+}
+
+func assertNoNewWAVs(t *testing.T, before map[string]bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	var leaked []string
+	for time.Now().Before(deadline) {
+		leaked = leaked[:0]
+		for path := range tempWAVs(t) {
+			if !before[path] {
+				leaked = append(leaked, path)
+			}
+		}
+		if len(leaked) == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, path := range leaked {
+		os.Remove(path)
+	}
+	t.Fatalf("recordings left behind: %v", leaked)
+}
+
+func TestStreamSessionCancelLeavesNoRecording(t *testing.T) {
+	before := tempWAVs(t)
+	params := DefaultEndpointParams()
+	// Speech that never stops, so the reader is mid-utterance when cancelled.
+	session := startTestStream(t, params, noise(params, 20, speech), true)
+	time.Sleep(50 * time.Millisecond)
+
+	session.Cancel()
+	assertNoNewWAVs(t, before)
+}
+
+func TestStreamSessionStopTimeoutLeavesNoRecording(t *testing.T) {
+	before := tempWAVs(t)
+	params := DefaultEndpointParams()
+	session := startTestStream(t, params, noise(params, 20, speech), true)
+	time.Sleep(50 * time.Millisecond)
+
+	// A caller that gives up must not strand the WAV the reader is about to
+	// produce.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := session.Stop(ctx); err == nil {
+		t.Fatal("expected the cancelled context to fail the stop")
+	}
+	assertNoNewWAVs(t, before)
 }

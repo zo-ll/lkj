@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"runtime"
 	"sync"
+	"time"
 )
 
 const (
@@ -119,7 +120,11 @@ func (s *StreamSession) Stop(ctx context.Context) (string, error) {
 		}
 		return res.path, nil
 	case <-ctx.Done():
+		// The reader may still be writing the WAV. Nobody is left to claim it,
+		// so collect it in the background and delete it rather than leaving a
+		// recording of the user's voice in the temporary directory.
 		s.kill()
+		go s.discardResult()
 		return "", ctx.Err()
 	}
 }
@@ -131,6 +136,24 @@ func (s *StreamSession) Cancel() {
 	}
 	s.stopOnce.Do(func() { close(s.stopReq) })
 	s.kill()
+	// Wait for the reader before looking for a file to delete. A non-blocking
+	// check races it: the reader publishes the WAV a moment later and the
+	// recording is left behind.
+	select {
+	case <-s.done:
+		s.discardResult()
+	case <-time.After(cancelGrace):
+		go s.discardResult()
+	}
+}
+
+// cancelGrace bounds how long Cancel waits for the reader to finish before
+// handing the cleanup to a background goroutine.
+const cancelGrace = 5 * time.Second
+
+// discardResult claims whatever the reader produced and removes it.
+func (s *StreamSession) discardResult() {
+	<-s.done
 	select {
 	case res := <-s.result:
 		if res.path != "" {

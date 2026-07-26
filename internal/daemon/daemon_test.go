@@ -330,3 +330,60 @@ func TestServerAcceptsNewUtteranceWhileDelivering(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestServerShutdownRemovesQueuedRecordings(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "lkj.sock")
+	delivered := make(chan string, 4)
+
+	var mu sync.Mutex
+	var recordings []*autoRecording
+	var wavs []string
+	server := &Server{
+		Socket:      socket,
+		Transcriber: fakeTranscriber{text: "spoken"},
+		// Slow enough that the second utterance is still queued when the
+		// daemon is told to stop.
+		Sink:   slowSink{delay: 500 * time.Millisecond, text: delivered},
+		Notify: func(string, string) {},
+		Logf:   func(string, ...any) {},
+	}
+	server.StartRecording = func(context.Context, string) (Recording, error) {
+		wav := filepath.Join(dir, fmt.Sprintf("rec-%d.wav", len(recordings)))
+		if err := os.WriteFile(wav, []byte("wav"), 0o600); err != nil {
+			return nil, err
+		}
+		r := newAutoRecording(wav)
+		mu.Lock()
+		recordings = append(recordings, r)
+		wavs = append(wavs, wav)
+		mu.Unlock()
+		return r, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx) }()
+	waitForSocket(t, socket)
+
+	for i := 0; i < 2; i++ {
+		if _, err := Send(context.Background(), socket, "toggle"); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		recording := recordings[i]
+		mu.Unlock()
+		recording.release()
+		waitForState(t, socket, "idle")
+	}
+
+	// Stop while the second utterance is still waiting in the queue.
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	queued := wavs[1]
+	mu.Unlock()
+	waitForRemoval(t, queued)
+}

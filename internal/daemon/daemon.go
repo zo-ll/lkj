@@ -246,9 +246,24 @@ func (s *Server) deliverLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			s.discardQueued()
 			return
 		case path := <-s.deliveries:
 			s.deliverOne(ctx, path)
+		}
+	}
+}
+
+// discardQueued removes recordings that will never be delivered. They are
+// audio of the user speaking, so shutting down must not strand them in the
+// temporary directory.
+func (s *Server) discardQueued() {
+	for {
+		select {
+		case path := <-s.deliveries:
+			os.Remove(path)
+		default:
+			return
 		}
 	}
 }
