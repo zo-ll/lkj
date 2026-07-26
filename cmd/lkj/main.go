@@ -596,7 +596,7 @@ func buildSink(cfg config.Config) (output.Sink, error) {
 			DelayMS: cfg.PasteDelayMS,
 		})
 	case "clipboard":
-		return output.Clipboard{}, nil
+		return output.NewClipboard()
 	default:
 		return nil, fmt.Errorf("unsupported output sink %q", cfg.Output)
 	}

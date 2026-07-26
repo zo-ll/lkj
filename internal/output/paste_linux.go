@@ -43,11 +43,15 @@ func newPasteSenderWith(opts PasteOptions) (func(context.Context, string) error,
 		if err != nil {
 			return nil, err
 		}
+		clipboard, err := NewClipboard()
+		if err != nil {
+			return nil, err
+		}
 		return func(ctx context.Context, text string) error {
 			// One keystroke regardless of transcript length, so nothing
 			// depends on the focused application keeping up with a burst of
 			// synthetic keys.
-			if err := (Clipboard{}).Send(ctx, text); err != nil {
+			if err := clipboard.Send(ctx, text); err != nil {
 				return err
 			}
 			return runEITypeArgs(ctx, path, chord)

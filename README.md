@@ -343,6 +343,35 @@ Auto-stop keys are described under [Auto-stop](#auto-stop). Set `auto_stop` to
 
 Use `threads` / `--threads` to limit `whisper.cpp` CPU usage on constrained machines. Start with `ggml-tiny.en.bin` and a low thread count like `2`. Larger models such as `base.en` may be too heavy on memory-constrained systems.
 
+## Security notes
+
+`lkj` handles a live microphone and the text of everything you dictate, so it
+is worth being explicit about what it trusts and what it writes down.
+
+**Helpers on `PATH` are trusted code.** Recording, clipboard, notifications,
+typing, VAD and speech-to-text all run as subprocesses resolved through `PATH`
+(`ffmpeg`, `arecord`, `wl-copy`, `eitype`, `notify-send`, `whisper-cli`,
+`whisper-vad-speech-segments`). Anyone who can prepend a directory to the
+daemon's `PATH` can substitute one and gain the microphone and your
+transcripts. This follows from building on subprocess helpers, which is what
+keeps the dependency surface at zero. Prefer absolute paths in the config —
+`whisper_bin`, `model_path`, `vad_bin`, `vad_model_path` all accept them — and
+make sure any launcher or unit file starts the daemon with a trusted `PATH`.
+
+Untrusted values are never interpolated into a shell. Transcript text, device
+names, model paths and URLs are all passed as separate arguments, and the
+transcript is passed after `--` so text beginning with a dash cannot be read as
+an option.
+
+**What gets written to disk**
+
+| Path | Mode | Contents |
+| --- | --- | --- |
+| `~/.config/lkj/config.json` | 0600 | may include credentials in `http_url` |
+| `~/.cache/lkj/daemon.log` | 0600 | timings and transcript lengths; text only with `--log-transcripts` |
+| `$TMPDIR/lkj-*.wav` | 0600 | recorded audio, removed once transcribed |
+| file sink output | 0600 | transcribed speech |
+
 ## Architecture
 
 ```text

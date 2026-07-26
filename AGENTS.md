@@ -140,6 +140,14 @@ Frontend task later:
 3. Support hold-to-talk and toggle-to-talk.
 4. Keep platform-specific hotkey code isolated.
 
+## Trust boundary
+
+Subprocess helpers resolved through `PATH` are trusted code: replacing one
+grants microphone and transcript access. This is inherent to the
+subprocess-helper design and is the price of a zero-dependency module. Keep
+untrusted values out of shells — pass them as separate arguments, and put
+transcript text after `--`. Prefer configured absolute paths for helpers.
+
 ## Design notes
 
 Keep these layers separate:

@@ -9,7 +9,8 @@ import (
 	"strings"
 )
 
-// Clipboard copies transcripts to the desktop clipboard.
+// Clipboard copies transcripts to the desktop clipboard, resolving its helper
+// on every send. Prefer NewClipboard, which resolves once.
 type Clipboard struct{}
 
 func (Clipboard) Send(ctx context.Context, text string) error {
@@ -18,6 +19,25 @@ func (Clipboard) Send(ctx context.Context, text string) error {
 		return err
 	}
 	return runClipboard(ctx, command, text)
+}
+
+type preparedClipboard struct{ command clipboardCmd }
+
+func (c preparedClipboard) Send(ctx context.Context, text string) error {
+	return runClipboard(ctx, c.command, text)
+}
+
+// NewClipboard resolves the clipboard helper once, when the daemon starts.
+// These helpers are trusted code: whichever binary is found gets every
+// transcript. Resolving once means a missing helper is reported at startup
+// rather than after an utterance, and the lookup is not repeated against a
+// PATH that may have changed since.
+func NewClipboard() (Sink, error) {
+	command, err := clipboardCommand(runtime.GOOS, exec.LookPath)
+	if err != nil {
+		return nil, err
+	}
+	return preparedClipboard{command: command}, nil
 }
 
 func runClipboard(ctx context.Context, command clipboardCmd, text string) error {
