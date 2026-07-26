@@ -69,6 +69,19 @@ speech line is adaptive (noise floor + margin, floored by a gate) because a
 fixed threshold never detects silence in a room noisier than the threshold.
 `internal/audio/prototype_endpointing` is a throwaway tuning TUI for it.
 
+## Toolchain floor
+
+Build with a current Go release. `lkj` has no third-party modules, so its only
+dependency surface is the Go standard library, and a stale toolchain is the
+project's most likely source of known vulnerabilities. An audit on 2026-07-26
+found three reachable stdlib advisories (GO-2026-5856, GO-2026-5039,
+GO-2026-5037) in a build made with Go 1.26.3; all are fixed by 1.26.4/1.26.5.
+
+`go.mod` deliberately does not pin a `toolchain` directive: naming a release
+that does not exist on a contributor's machine turns a warning into a hard
+build failure. CI runs `govulncheck` on `stable` instead, and `make vulncheck`
+runs the same check locally.
+
 ## Verified commands
 
 Before handoff, this worked:

@@ -1,4 +1,4 @@
-.PHONY: build install install-shortcut uninstall test fmt vet run proto-endpoint
+.PHONY: build install install-shortcut uninstall test fmt vet vulncheck run proto-endpoint
 
 LKJ_INSTALL_DIR ?= $(HOME)/.local/bin
 LKJ_APPLICATION_DIR ?= $(HOME)/.local/share/applications
@@ -28,6 +28,11 @@ fmt:
 
 vet:
 	go vet ./...
+
+# lkj has no third-party modules, so this reports the Go standard library the
+# binary is built against. Build releases with a toolchain that reports clean.
+vulncheck:
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 run:
 	go run ./cmd/lkj
