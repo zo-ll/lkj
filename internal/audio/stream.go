@@ -23,10 +23,17 @@ const (
 	tailMS = 250
 )
 
+// vadPollMS is how often the Silero detector re-examines the utterance. Each
+// call costs tens of milliseconds, so a few times a second is affordable and
+// bounds how late an endpoint can be noticed.
+const vadPollMS = 250
+
 // StreamOptions configures a StreamSession.
 type StreamOptions struct {
 	Device   string
 	Endpoint EndpointParams
+	// VAD, when set, decides speech with Silero instead of frame energy.
+	VAD *SileroVAD
 }
 
 // StreamSession records one utterance and ends it by itself when the speaker
@@ -71,7 +78,11 @@ func StartStream(ctx context.Context, opts StreamOptions) (*StreamSession, error
 	if err := s.cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start audio recording with %s: %w", rec.Name, err)
 	}
-	go s.read(stdout, params)
+	if opts.VAD != nil {
+		go s.readWithVAD(stdout, params, *opts.VAD)
+	} else {
+		go s.read(stdout, params)
+	}
 	return s, nil
 }
 
@@ -197,6 +208,79 @@ func (s *StreamSession) read(stdout io.ReadCloser, params EndpointParams) {
 	}
 }
 
+// readWithVAD endpoints from Silero speech segments instead of frame energy.
+// Segments arrive as absolute bounds within the buffer, so the cut needs none
+// of the timeline arithmetic the energy path carries.
+func (s *StreamSession) readWithVAD(stdout io.ReadCloser, params EndpointParams, vad SileroVAD) {
+	defer s.reap()
+	defer s.kill()
+
+	frameSamples := params.FrameSamples()
+	raw := make([]byte, frameSamples*2)
+	reader := bufio.NewReaderSize(stdout, len(raw)*8)
+	frame := make([]int16, frameSamples)
+	var pcm []int16
+
+	pollEvery := msToSamples(vadPollMS, params.SampleRate)
+	nextPoll := pollEvery
+	ctx := context.Background()
+
+	for {
+		select {
+		case <-s.stopReq:
+			s.deliver(pcm, 0, len(pcm))
+			return
+		default:
+		}
+
+		if _, err := io.ReadFull(reader, raw); err != nil {
+			select {
+			case <-s.stopReq:
+				s.deliver(pcm, 0, len(pcm))
+			default:
+				s.fail(err)
+			}
+			return
+		}
+		for i := range frame {
+			frame[i] = int16(binary.LittleEndian.Uint16(raw[i*2:]))
+		}
+		pcm = append(pcm, frame...)
+		if len(pcm) < nextPoll {
+			continue
+		}
+		nextPoll = len(pcm) + pollEvery
+
+		bufferMS := samplesToMS(len(pcm), params.SampleRate)
+		segments, err := vad.Segments(ctx, pcm, params.SampleRate)
+		if err != nil {
+			s.fail(err)
+			return
+		}
+		decision := decideFromSegments(segments, bufferMS, params)
+
+		if decision.Done {
+			if !decision.Speaking {
+				s.fail(fmt.Errorf("record audio with %s: no speech detected", s.tool))
+				return
+			}
+			start := msToSamples(decision.OnsetMS-prerollMS, params.SampleRate)
+			end := msToSamples(decision.LastSpeechEndMS+tailMS, params.SampleRate)
+			s.deliver(pcm, start, end)
+			return
+		}
+		if !decision.Speaking {
+			// Nothing said yet, so keep only enough audio that the first word
+			// survives once speech does start.
+			keep := msToSamples(prerollMS+params.OnsetMS, params.SampleRate)
+			if len(pcm) > keep {
+				pcm = append(pcm[:0], pcm[len(pcm)-keep:]...)
+				nextPoll = len(pcm) + pollEvery
+			}
+		}
+	}
+}
+
 func (s *StreamSession) deliver(pcm []int16, start, end int) {
 	if start < 0 {
 		start = 0
@@ -234,12 +318,13 @@ func (s *StreamSession) fail(err error) {
 type AutoStopRecorder struct {
 	Device   string
 	Endpoint EndpointParams
+	VAD      *SileroVAD
 }
 
 func (AutoStopRecorder) RemoveWAV(path string) error { return os.Remove(path) }
 
 func (r AutoStopRecorder) WAV(ctx context.Context) (string, error) {
-	session, err := StartStream(ctx, StreamOptions{Device: r.Device, Endpoint: r.Endpoint})
+	session, err := StartStream(ctx, StreamOptions{Device: r.Device, Endpoint: r.Endpoint, VAD: r.VAD})
 	if err != nil {
 		return "", err
 	}

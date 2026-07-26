@@ -32,6 +32,17 @@ type Config struct {
 	// AutoStopMaxSeconds caps a single utterance.
 	AutoStopMaxSeconds int `json:"auto_stop_max_seconds"`
 
+	// VADModelPath enables Silero speech detection instead of frame energy.
+	// Energy cannot endpoint on a microphone whose noise floor reaches speech
+	// level; Silero decides whether audio is speech rather than whether it is
+	// loud. Empty falls back to energy.
+	VADModelPath string `json:"vad_model_path"`
+	// VADBin is whisper.cpp's speech-segments helper.
+	VADBin string `json:"vad_bin"`
+	// VADThreshold is Silero's speech probability cut-off; zero uses the
+	// model default.
+	VADThreshold float64 `json:"vad_threshold"`
+
 	// PasteMethod is how the paste sink inserts text: "type" sends one
 	// synthetic keystroke per character, "clipboard" copies the transcript and
 	// sends PasteChord. Typing is universal but arrives as a fast burst that

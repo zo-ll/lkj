@@ -144,16 +144,42 @@ func listen(args []string) error {
 	fmt.Println("output", cfg.Output)
 	if cfg.AutoStop {
 		params := endpointParams(cfg)
-		server.StartRecording = func(ctx context.Context, device string) (daemon.Recording, error) {
-			return audio.StartStream(ctx, audio.StreamOptions{Device: device, Endpoint: params})
+		vad, err := buildVAD(cfg)
+		if err != nil {
+			return err
 		}
-		fmt.Println("auto_stop", fmt.Sprintf("on (%dms of silence ends an utterance)", params.SilenceMS))
+		server.StartRecording = func(ctx context.Context, device string) (daemon.Recording, error) {
+			return audio.StartStream(ctx, audio.StreamOptions{Device: device, Endpoint: params, VAD: vad})
+		}
+		detector := "energy"
+		if vad != nil {
+			detector = "silero vad"
+		}
+		fmt.Println("auto_stop", fmt.Sprintf("on (%s, %dms of silence ends an utterance)", detector, params.SilenceMS))
 		fmt.Println("run `lkj toggle` to start recording; it stops when you stop talking")
 	} else {
 		fmt.Println("auto_stop", "off")
 		fmt.Println("run `lkj toggle` to start and stop recording")
 	}
 	return server.Serve(ctx)
+}
+
+// buildVAD returns the Silero detector when one is configured, or nil to fall
+// back to energy endpointing.
+func buildVAD(cfg config.Config) (*audio.SileroVAD, error) {
+	if cfg.VADModelPath == "" {
+		return nil, nil
+	}
+	vad := &audio.SileroVAD{
+		Bin:       valueOrDefault(cfg.VADBin, "whisper-vad-speech-segments"),
+		ModelPath: cfg.VADModelPath,
+		Threshold: cfg.VADThreshold,
+		Threads:   cfg.Threads,
+	}
+	if err := vad.Validate(); err != nil {
+		return nil, err
+	}
+	return vad, nil
 }
 
 // endpointParams maps config onto the endpointer, leaving anything unset at
@@ -319,6 +345,7 @@ func doctor(args []string) error {
 	fmt.Println()
 
 	issues := 0
+	issues += printVADCheck(cfg)
 	issues += printCommandCheck("ffmpeg", "ffmpeg")
 	issues += printPathCheck("whisper_bin", cfg.WhisperBin, true)
 	issues += printPathCheck("model_path", cfg.ModelPath, false)
@@ -476,7 +503,11 @@ func buildSource(inputFile string, seconds float64, auto bool, cfg config.Config
 		return audio.ExistingWAV{Path: inputFile}, nil
 	}
 	if auto {
-		return audio.AutoStopRecorder{Device: cfg.RecordDevice, Endpoint: endpointParams(cfg)}, nil
+		vad, err := buildVAD(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return audio.AutoStopRecorder{Device: cfg.RecordDevice, Endpoint: endpointParams(cfg), VAD: vad}, nil
 	}
 	if seconds > 0 {
 		return audio.Recorder{Seconds: seconds, Device: cfg.RecordDevice}, nil
@@ -560,6 +591,22 @@ func printPathCheck(label, path string, executable bool) int {
 		return 1
 	}
 	fmt.Println("ok", label, path)
+	return 0
+}
+
+// printVADCheck reports whether Silero speech detection is usable. Energy
+// endpointing cannot close an utterance on a noisy microphone, so knowing
+// which detector is active matters when auto-stop misbehaves.
+func printVADCheck(cfg config.Config) int {
+	if cfg.VADModelPath == "" {
+		fmt.Println("warn", "vad", "not configured; falling back to energy endpointing")
+		return 0
+	}
+	if _, err := buildVAD(cfg); err != nil {
+		fmt.Println("fail", "vad", err)
+		return 1
+	}
+	fmt.Println("ok", "vad", cfg.VADModelPath)
 	return 0
 }
 

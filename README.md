@@ -176,11 +176,26 @@ thinking pause and an end-of-sentence pause are the same length, so any window
 short enough to feel prompt also cuts you off mid-thought. The window is the
 safety net for when you forget, not the primary trigger.
 
-The speech line is adaptive: it sits `auto_stop_margin_db` above the room's
-learned noise floor, never dropping below `auto_stop_gate_db`. A fixed
-threshold — what `ffmpeg`'s `silencedetect` filter does — fails outright in a
-room whose noise floor is louder than the threshold, because no frame is ever
-quiet enough to count as silence.
+Set `vad_model_path` to use Silero speech detection, which decides whether
+audio is *speech* rather than whether it is loud. Frame energy cannot endpoint
+on a microphone whose noise floor reaches speech level: on an internal laptop
+mic, a quarter of silent frames read as speech at any usable threshold, so an
+utterance never closed. Silero found no speech at all in the same audio.
+
+whisper.cpp ships the model, so no extra dependency is needed:
+
+```bash
+cd /path/to/whisper.cpp && ./models/download-vad-model.sh silero-v5.1.2
+```
+
+```json
+"vad_model_path": "/path/to/whisper.cpp/models/ggml-silero-v5.1.2.bin",
+"vad_bin": "/path/to/whisper.cpp/build/bin/whisper-vad-speech-segments"
+```
+
+Without it, endpointing falls back to frame energy: the speech line sits
+`auto_stop_margin_db` above the room's learned noise floor, never dropping
+below `auto_stop_gate_db`. `lkj doctor` reports which detector is active.
 
 Short bursts are ignored: a cough clears the onset bar but never accumulates
 enough speech to deliver a transcript, and a pause in the middle of a sentence
