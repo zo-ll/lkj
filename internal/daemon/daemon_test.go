@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -443,5 +445,53 @@ func TestServerKeepsTranscriptsOutOfTheLogByDefault(t *testing.T) {
 		if !logTranscripts && !strings.Contains(text, "characters") {
 			t.Errorf("default log should still record the transcript length; got: %s", text)
 		}
+	}
+}
+
+func TestServerRejectsOversizedCommand(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "lkj.sock")
+	server := &Server{
+		Socket:      socket,
+		Transcriber: fakeTranscriber{text: "unused"},
+		Sink:        fakeSink{text: make(chan string, 1)},
+		StartRecording: func(context.Context, string) (Recording, error) {
+			return &fakeRecording{}, nil
+		},
+		Notify: func(string, string) {},
+		Logf:   func(string, ...any) {},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx) }()
+	waitForSocket(t, socket)
+
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// A client that never sends a newline must not be able to grow the
+	// daemon's buffer indefinitely.
+	if _, err := conn.Write([]byte(strings.Repeat("a", 4096))); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var response Response
+	if err := json.NewDecoder(conn).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Error == "" {
+		t.Fatalf("oversized command was accepted: %#v", response)
+	}
+
+	// The daemon is still usable afterwards.
+	if _, err := Send(context.Background(), socket, "status"); err != nil {
+		t.Fatalf("daemon stopped serving after an oversized command: %v", err)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

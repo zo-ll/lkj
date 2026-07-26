@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -135,15 +136,35 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 }
 
+// maxCommandBytes bounds a control command. Every command is a single short
+// word, so anything larger is a client holding a goroutine and growing a
+// buffer for as long as the deadline allows.
+const maxCommandBytes = 256
+
+// commandDeadline is how long a client has to send its command. The socket is
+// 0600, so this is about robustness rather than a hostile network.
+const commandDeadline = 5 * time.Second
+
 func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
-	command, err := bufio.NewReader(conn).ReadString('\n')
-	if err != nil {
+	_ = conn.SetReadDeadline(time.Now().Add(commandDeadline))
+	reader := bufio.NewReader(io.LimitReader(conn, maxCommandBytes))
+	command, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
 		writeResponse(conn, Response{State: s.currentState(), Error: err.Error()})
 		return
 	}
+	if len(command) >= maxCommandBytes {
+		writeResponse(conn, Response{State: s.currentState(), Error: "command too long"})
+		return
+	}
+	// Recording and delivery take much longer than reading a word.
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
 	command = strings.TrimSpace(command)
+	if command == "" {
+		writeResponse(conn, Response{State: s.currentState(), Error: "empty daemon command"})
+		return
+	}
 	var response Response
 	switch command {
 	case "toggle":
