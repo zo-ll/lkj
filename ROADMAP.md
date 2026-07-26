@@ -46,6 +46,8 @@
 - [x] Add `lkj listen` daemon.
 - [x] Add local daemon control protocol.
 - [ ] Add hold-to-talk abstraction.
+- [x] Add adaptive end-of-speech detection so one toggle records an utterance.
+- [x] Add Silero VAD endpointing for microphones where energy cannot find silence.
 - [x] Add toggle-to-talk mode.
 - [x] Add cancel-current-recording action.
 - [x] Add desktop state notifications.
@@ -77,4 +79,6 @@ See [docs/frontend.md](docs/frontend.md).
 - Tray/desktop wrapper.
 - Bundled whisper.cpp binaries.
 - Optional GPU acceleration.
-- Wake word / streaming transcription.
+- Wake word / always-on listening built on the endpointer.
+- Streaming transcription.
+

@@ -49,3 +49,19 @@ func TestCleanWhisperOutputKeepsSpeech(t *testing.T) {
 		t.Fatalf("cleanWhisperOutput() = %q, want hello world", got)
 	}
 }
+
+func TestCleanWhisperOutputDropsTrailingMarkers(t *testing.T) {
+	cases := map[string]string{
+		" it's not pasting. [BLANK_AUDIO]\n": "it's not pasting.",
+		" hello there [MUSIC] and goodbye\n": "hello there and goodbye",
+		"[BLANK_AUDIO]\n":                    "",
+		" a line\n [BLANK_AUDIO]\n":          "a line",
+		" keep (my brackets) intact\n":       "keep (my brackets) intact",
+		" the answer is [redacted] here\n":   "the answer is [redacted] here",
+	}
+	for raw, want := range cases {
+		if got := cleanWhisperOutput(raw); got != want {
+			t.Errorf("cleanWhisperOutput(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}

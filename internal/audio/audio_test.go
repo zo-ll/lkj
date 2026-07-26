@@ -78,3 +78,48 @@ func TestRecorderForToolFFmpegWithoutDuration(t *testing.T) {
 		t.Fatalf("recorder command = %#v, want %#v", rec, want)
 	}
 }
+
+func TestRawRecorderForToolFFmpegLinux(t *testing.T) {
+	rec, err := rawRecorderForTool("linux", "ffmpeg", "alsa_input.usb-mic", 16000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := recorderCommand{Name: "ffmpeg", Args: []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "pulse", "-i", "alsa_input.usb-mic", "-ar", "16000", "-ac", "1", "-f", "s16le", "-"}}
+	if !reflect.DeepEqual(rec, want) {
+		t.Fatalf("raw recorder command = %#v, want %#v", rec, want)
+	}
+}
+
+func TestRawRecorderForToolARecordLinux(t *testing.T) {
+	rec, err := rawRecorderForTool("linux", "arecord", "hw:1,0", 16000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := recorderCommand{Name: "arecord", Args: []string{"-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1", "-D", "hw:1,0"}}
+	if !reflect.DeepEqual(rec, want) {
+		t.Fatalf("raw recorder command = %#v, want %#v", rec, want)
+	}
+}
+
+func TestRawRecorderForToolRecStreamsToStdout(t *testing.T) {
+	rec, err := rawRecorderForTool("linux", "rec", "", 16000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := recorderCommand{Name: "rec", Args: []string{"-q", "-r", "16000", "-c", "1", "-b", "16", "-e", "signed-integer", "-t", "raw", "-"}}
+	if !reflect.DeepEqual(rec, want) {
+		t.Fatalf("raw recorder command = %#v, want %#v", rec, want)
+	}
+}
+
+func TestFindRawRecorderPrefersFFmpegOnLinux(t *testing.T) {
+	rec, err := findRawRecorder("linux", "", 16000, func(name string) (string, error) {
+		return "/usr/bin/" + name, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Name != "ffmpeg" {
+		t.Fatalf("raw recorder = %q, want ffmpeg", rec.Name)
+	}
+}

@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -61,20 +63,38 @@ func TestServerToggleFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.State != "idle" || response.Text != "hello computer" {
+	if response.State != "idle" {
 		t.Fatalf("stop response = %#v", response)
 	}
-	if got := <-delivered; got != "hello computer" {
-		t.Fatalf("delivered = %q", got)
+	// Delivery is asynchronous so a second utterance can start immediately.
+	select {
+	case got := <-delivered:
+		if got != "hello computer" {
+			t.Fatalf("delivered = %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("transcript was never delivered")
 	}
-	if _, err := os.Stat(wav); !os.IsNotExist(err) {
-		t.Fatalf("temporary recording was not removed: %v", err)
-	}
+	waitForRemoval(t, wav)
 
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// waitForRemoval polls because the recording is removed just after the sink
+// returns, on the delivery goroutine rather than the caller's.
+func waitForRemoval(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("temporary recording %s was not removed", path)
 }
 
 func waitForNotification(t *testing.T, notifications <-chan string, want string) string {
@@ -102,4 +122,211 @@ func waitForSocket(t *testing.T, path string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("daemon socket was not created")
+}
+
+// autoRecording ends by itself once release is called, standing in for a
+// StreamSession whose endpointer decided the speaker stopped.
+type autoRecording struct {
+	path      string
+	done      chan struct{}
+	cancelled chan struct{}
+}
+
+func newAutoRecording(path string) *autoRecording {
+	return &autoRecording{path: path, done: make(chan struct{}), cancelled: make(chan struct{}, 1)}
+}
+
+func (a *autoRecording) Stop(context.Context) (string, error) { return a.path, nil }
+func (a *autoRecording) Cancel()                              { a.cancelled <- struct{}{} }
+func (a *autoRecording) Done() <-chan struct{}                { return a.done }
+func (a *autoRecording) release()                             { close(a.done) }
+
+func TestServerAutoStopDeliversWithoutSecondToggle(t *testing.T) {
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "recording.wav")
+	if err := os.WriteFile(wav, []byte("wav"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(dir, "lkj.sock")
+	delivered := make(chan string, 1)
+	recording := newAutoRecording(wav)
+	server := &Server{
+		Socket:      socket,
+		Transcriber: fakeTranscriber{text: "auto pasted"},
+		Sink:        fakeSink{text: delivered},
+		StartRecording: func(context.Context, string) (Recording, error) {
+			return recording, nil
+		},
+		Notify: func(string, string) {},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx) }()
+	waitForSocket(t, socket)
+
+	response, err := Send(context.Background(), socket, "toggle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.State != "recording" {
+		t.Fatalf("start state = %q, want recording", response.State)
+	}
+
+	// No second toggle: the endpointer ending the utterance is what delivers.
+	recording.release()
+	select {
+	case got := <-delivered:
+		if got != "auto pasted" {
+			t.Fatalf("delivered = %q, want %q", got, "auto pasted")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("auto-stopped utterance was never delivered")
+	}
+	waitForState(t, socket, "idle")
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServerAutoStopLosesRaceToCancel(t *testing.T) {
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "recording.wav")
+	if err := os.WriteFile(wav, []byte("wav"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(dir, "lkj.sock")
+	delivered := make(chan string, 1)
+	recording := newAutoRecording(wav)
+	server := &Server{
+		Socket:      socket,
+		Transcriber: fakeTranscriber{text: "should not arrive"},
+		Sink:        fakeSink{text: delivered},
+		StartRecording: func(context.Context, string) (Recording, error) {
+			return recording, nil
+		},
+		Notify: func(string, string) {},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx) }()
+	waitForSocket(t, socket)
+
+	if _, err := Send(context.Background(), socket, "toggle"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Send(context.Background(), socket, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-recording.cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancel did not reach the recording")
+	}
+
+	// A late auto-stop must not resurrect a cancelled utterance.
+	recording.release()
+	select {
+	case got := <-delivered:
+		t.Fatalf("cancelled utterance was delivered: %q", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitForState(t *testing.T, socket, want string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		response, err := Send(context.Background(), socket, "status")
+		if err == nil && response.State == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("daemon never reached state %q", want)
+}
+
+// slowSink stands in for eitype, which takes seconds to type an utterance.
+type slowSink struct {
+	delay time.Duration
+	text  chan string
+}
+
+func (s slowSink) Send(_ context.Context, text string) error {
+	time.Sleep(s.delay)
+	s.text <- text
+	return nil
+}
+
+func TestServerAcceptsNewUtteranceWhileDelivering(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "lkj.sock")
+	delivered := make(chan string, 4)
+
+	var mu sync.Mutex
+	var recordings []*autoRecording
+	server := &Server{
+		Socket:      socket,
+		Transcriber: fakeTranscriber{text: "spoken"},
+		Sink:        slowSink{delay: 400 * time.Millisecond, text: delivered},
+		StartRecording: func(context.Context, string) (Recording, error) {
+			wav := filepath.Join(dir, fmt.Sprintf("rec-%d.wav", len(recordings)))
+			if err := os.WriteFile(wav, []byte("wav"), 0o600); err != nil {
+				return nil, err
+			}
+			r := newAutoRecording(wav)
+			mu.Lock()
+			recordings = append(recordings, r)
+			mu.Unlock()
+			return r, nil
+		},
+		Notify: func(string, string) {},
+		Logf:   func(string, ...any) {},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx) }()
+	waitForSocket(t, socket)
+
+	if _, err := Send(context.Background(), socket, "toggle"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	first := recordings[0]
+	mu.Unlock()
+	first.release()
+
+	// The first transcript is now being typed, which takes far longer than a
+	// person waits before speaking again. The daemon must be ready anyway.
+	waitForState(t, socket, "idle")
+	response, err := Send(context.Background(), socket, "toggle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.State != "recording" {
+		t.Fatalf("second toggle was refused while delivering: %#v", response)
+	}
+	mu.Lock()
+	second := recordings[1]
+	mu.Unlock()
+	second.release()
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-delivered:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d of 2 utterances were delivered", i)
+		}
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }

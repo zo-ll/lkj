@@ -65,12 +65,21 @@ func (w WhisperCPP) args(wavPath string) []string {
 
 var timestampLine = regexp.MustCompile(`(?m)^\s*\[[^\]]+\]\s*`)
 
+// markerToken matches whisper.cpp's non-speech annotations. They are dropped
+// when they sit on a line of their own, but whisper also appends them to a
+// line of real speech, where they used to survive and be pasted verbatim.
+// Only known markers are matched, so dictated brackets are left alone.
+var markerToken = regexp.MustCompile(`(?i)\s*[\[(](blank_audio|blank audio|music|dramatic music|background music|soft music|sound|noise|background noise|silence|inaudible|applause|laughter|laughs)[\])]`)
+
+var repeatedSpace = regexp.MustCompile(`[ \t]{2,}`)
+
 func cleanWhisperOutput(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
 	}
 	raw = timestampLine.ReplaceAllString(raw, "")
+	raw = markerToken.ReplaceAllString(raw, "")
 	lines := strings.Split(raw, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {
@@ -89,7 +98,7 @@ func cleanWhisperOutput(raw string) string {
 		}
 		kept = append(kept, line)
 	}
-	return strings.Join(kept, " ")
+	return strings.TrimSpace(repeatedSpace.ReplaceAllString(strings.Join(kept, " "), " "))
 }
 
 func isLikelySilenceHallucination(text string) bool {
@@ -98,7 +107,7 @@ func isLikelySilenceHallucination(text string) bool {
 		return unicode.IsSpace(r) || r == '(' || r == ')' || r == '[' || r == ']' || r == '*' || r == '.' || r == '!' || r == '?'
 	})
 	switch normalized {
-	case "", "music", "dramatic music", "background music", "soft music", "silence", "background noise", "noise", "applause", "laughter", "laughs", "inaudible":
+	case "", "music", "dramatic music", "background music", "soft music", "silence", "background noise", "noise", "applause", "laughter", "laughs", "inaudible", "blank_audio", "blank audio":
 		return true
 	default:
 		return false

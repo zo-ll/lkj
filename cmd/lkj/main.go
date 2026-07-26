@@ -68,6 +68,7 @@ Usage:
   lkj setup [--config path]
   lkj once --file input.wav --model model.bin [options]
   lkj once --seconds 5 --model model.bin [options]
+  lkj once --auto --model model.bin [options]
   lkj listen [--out paste] [options]
   lkj start [listen options]
   lkj toggle [--socket path]
@@ -79,6 +80,8 @@ Options for once:
   --config path        config file path
   --file path          input wav file
   --seconds n          record microphone for n seconds
+  --auto               record until you stop talking
+  --silence-ms n       pause that ends an utterance (default 2000)
   --device name        recorder input device
   --backend name       stt backend (whispercpp)
   --whisper-bin path   whisper.cpp CLI binary
@@ -88,6 +91,11 @@ Options for once:
   --out name           output sink: stdout, paste, clipboard, type, http, file
   --url url            HTTP sink URL
   --file-out path      file sink path
+
+Options for listen and start:
+  all of the above, plus
+  --socket path        daemon socket path
+  --no-auto-stop       record until the toggle shortcut is pressed again
 `)
 }
 
@@ -104,6 +112,8 @@ func listen(args []string) error {
 	out := fs.String("out", "paste", "output sink")
 	url := fs.String("url", "", "http output url")
 	fileOut := fs.String("file-out", "", "file output path")
+	noAutoStop := fs.Bool("no-auto-stop", false, "record until the toggle shortcut is pressed again")
+	silenceMS := fs.Int("silence-ms", 0, "pause that ends an utterance")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -112,6 +122,7 @@ func listen(args []string) error {
 		return err
 	}
 	applyOverrides(&cfg, *backend, *whisperBin, *model, *language, *threads, *device, *out, *url, *fileOut)
+	applyAutoStopOverrides(&cfg, *noAutoStop, *silenceMS)
 	transcriber, err := buildTranscriber(cfg)
 	if err != nil {
 		return err
@@ -122,16 +133,81 @@ func listen(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	fmt.Println("lkj listening at", *socket)
-	fmt.Println("output", cfg.Output)
-	fmt.Println("run `lkj toggle` to start and stop recording")
-	return (&daemon.Server{
+	server := &daemon.Server{
 		Socket:      *socket,
 		Device:      cfg.RecordDevice,
 		Transcriber: transcriber,
 		Sink:        sink,
 		Notify:      output.Notify,
-	}).Serve(ctx)
+	}
+	fmt.Println("lkj listening at", *socket)
+	fmt.Println("output", cfg.Output)
+	if cfg.AutoStop {
+		params := endpointParams(cfg)
+		vad, err := buildVAD(cfg)
+		if err != nil {
+			return err
+		}
+		server.StartRecording = func(ctx context.Context, device string) (daemon.Recording, error) {
+			return audio.StartStream(ctx, audio.StreamOptions{Device: device, Endpoint: params, VAD: vad})
+		}
+		detector := "energy"
+		if vad != nil {
+			detector = "silero vad"
+		}
+		fmt.Println("auto_stop", fmt.Sprintf("on (%s, %dms of silence ends an utterance)", detector, params.SilenceMS))
+		fmt.Println("run `lkj toggle` to start recording; it stops when you stop talking")
+	} else {
+		fmt.Println("auto_stop", "off")
+		fmt.Println("run `lkj toggle` to start and stop recording")
+	}
+	return server.Serve(ctx)
+}
+
+// buildVAD returns the Silero detector when one is configured, or nil to fall
+// back to energy endpointing.
+func buildVAD(cfg config.Config) (*audio.SileroVAD, error) {
+	if cfg.VADModelPath == "" {
+		return nil, nil
+	}
+	vad := &audio.SileroVAD{
+		Bin:       valueOrDefault(cfg.VADBin, "whisper-vad-speech-segments"),
+		ModelPath: cfg.VADModelPath,
+		Threshold: cfg.VADThreshold,
+		Threads:   cfg.Threads,
+	}
+	if err := vad.Validate(); err != nil {
+		return nil, err
+	}
+	return vad, nil
+}
+
+// endpointParams maps config onto the endpointer, leaving anything unset at
+// the tuned defaults in package audio.
+func endpointParams(cfg config.Config) audio.EndpointParams {
+	params := audio.DefaultEndpointParams()
+	if cfg.AutoStopSilenceMS > 0 {
+		params.SilenceMS = cfg.AutoStopSilenceMS
+	}
+	if cfg.AutoStopMarginDB != 0 {
+		params.MarginDB = cfg.AutoStopMarginDB
+	}
+	if cfg.AutoStopGateDB != 0 {
+		params.GateDB = cfg.AutoStopGateDB
+	}
+	if cfg.AutoStopMaxSeconds > 0 {
+		params.MaxUtteranceMS = cfg.AutoStopMaxSeconds * 1000
+	}
+	return params
+}
+
+func applyAutoStopOverrides(cfg *config.Config, noAutoStop bool, silenceMS int) {
+	if noAutoStop {
+		cfg.AutoStop = false
+	}
+	if silenceMS > 0 {
+		cfg.AutoStopSilenceMS = silenceMS
+	}
 }
 
 func daemonCommand(command string, args []string) error {
@@ -262,9 +338,14 @@ func doctor(args []string) error {
 	fmt.Println("threads", cfg.Threads)
 	fmt.Println("record_device", cfg.RecordDevice)
 	fmt.Println("output", cfg.Output)
+	fmt.Println("auto_stop", cfg.AutoStop)
+	if cfg.AutoStop {
+		fmt.Println("auto_stop_silence_ms", endpointParams(cfg).SilenceMS)
+	}
 	fmt.Println()
 
 	issues := 0
+	issues += printVADCheck(cfg)
 	issues += printCommandCheck("ffmpeg", "ffmpeg")
 	issues += printPathCheck("whisper_bin", cfg.WhisperBin, true)
 	issues += printPathCheck("model_path", cfg.ModelPath, false)
@@ -313,6 +394,8 @@ func setup(args []string) error {
 	threads := fs.Int("threads", 0, "whisper.cpp worker threads")
 	device := fs.String("device", discoverRecordDevice(), "recorder input device")
 	out := fs.String("out", "stdout", "output sink")
+	noAutoStop := fs.Bool("no-auto-stop", false, "record until the toggle shortcut is pressed again")
+	silenceMS := fs.Int("silence-ms", 0, "pause that ends an utterance")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -322,6 +405,7 @@ func setup(args []string) error {
 	cfg.Threads = *threads
 	cfg.RecordDevice = *device
 	cfg.Output = *out
+	applyAutoStopOverrides(&cfg, *noAutoStop, *silenceMS)
 	path := valueOrDefault(*cfgPath, config.DefaultPath())
 	if err := config.Save(path, cfg); err != nil {
 		return err
@@ -332,6 +416,8 @@ func setup(args []string) error {
 	fmt.Println("threads", cfg.Threads)
 	fmt.Println("record_device", cfg.RecordDevice)
 	fmt.Println("output", cfg.Output)
+	fmt.Println("auto_stop", cfg.AutoStop)
+	fmt.Println("auto_stop_silence_ms", cfg.AutoStopSilenceMS)
 	return nil
 }
 
@@ -340,6 +426,8 @@ func once(args []string) error {
 	cfgPath := fs.String("config", "", "config file path")
 	inputFile := fs.String("file", "", "input wav file")
 	seconds := fs.Float64("seconds", 0, "record microphone seconds")
+	auto := fs.Bool("auto", false, "record until you stop talking")
+	silenceMS := fs.Int("silence-ms", 0, "pause that ends an utterance")
 	device := fs.String("device", "", "recorder input device")
 	backend := fs.String("backend", "", "stt backend")
 	whisperBin := fs.String("whisper-bin", "", "whisper.cpp binary")
@@ -358,8 +446,9 @@ func once(args []string) error {
 		return err
 	}
 	applyOverrides(&cfg, *backend, *whisperBin, *model, *language, *threads, *device, *out, *url, *fileOut)
+	applyAutoStopOverrides(&cfg, false, *silenceMS)
 
-	source, err := buildSource(*inputFile, *seconds, cfg.RecordDevice)
+	source, err := buildSource(*inputFile, *seconds, *auto, cfg)
 	if err != nil {
 		return err
 	}
@@ -409,14 +498,21 @@ func applyOverrides(cfg *config.Config, backend, whisperBin, model, language str
 	}
 }
 
-func buildSource(inputFile string, seconds float64, device string) (audio.Source, error) {
+func buildSource(inputFile string, seconds float64, auto bool, cfg config.Config) (audio.Source, error) {
 	if inputFile != "" {
 		return audio.ExistingWAV{Path: inputFile}, nil
 	}
-	if seconds > 0 {
-		return audio.Recorder{Seconds: seconds, Device: device}, nil
+	if auto {
+		vad, err := buildVAD(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return audio.AutoStopRecorder{Device: cfg.RecordDevice, Endpoint: endpointParams(cfg), VAD: vad}, nil
 	}
-	return nil, errors.New("missing audio source: pass --file input.wav or --seconds N")
+	if seconds > 0 {
+		return audio.Recorder{Seconds: seconds, Device: cfg.RecordDevice}, nil
+	}
+	return nil, errors.New("missing audio source: pass --file input.wav, --seconds N, or --auto")
 }
 
 func buildTranscriber(cfg config.Config) (stt.Transcriber, error) {
@@ -445,7 +541,11 @@ func buildSink(cfg config.Config) (output.Sink, error) {
 	case "type":
 		return output.Type{}, nil
 	case "paste":
-		return output.NewPaste()
+		return output.NewPasteWith(output.PasteOptions{
+			Method:  cfg.PasteMethod,
+			Chord:   cfg.PasteChord,
+			DelayMS: cfg.PasteDelayMS,
+		})
 	case "clipboard":
 		return output.Clipboard{}, nil
 	default:
@@ -491,6 +591,22 @@ func printPathCheck(label, path string, executable bool) int {
 		return 1
 	}
 	fmt.Println("ok", label, path)
+	return 0
+}
+
+// printVADCheck reports whether Silero speech detection is usable. Energy
+// endpointing cannot close an utterance on a noisy microphone, so knowing
+// which detector is active matters when auto-stop misbehaves.
+func printVADCheck(cfg config.Config) int {
+	if cfg.VADModelPath == "" {
+		fmt.Println("warn", "vad", "not configured; falling back to energy endpointing")
+		return 0
+	}
+	if _, err := buildVAD(cfg); err != nil {
+		fmt.Println("fail", "vad", err)
+		return 1
+	}
+	fmt.Println("ok", "vad", cfg.VADModelPath)
 	return 0
 }
 
