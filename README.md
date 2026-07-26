@@ -326,6 +326,10 @@ Example:
 }
 ```
 
+The config is written 0600: `http_url` commonly carries a token. Transcript
+files from the `file` sink are created 0600 for the same reason — they contain
+transcribed speech.
+
 CLI flags override config.
 
 Auto-stop keys are described under [Auto-stop](#auto-stop). Set `auto_stop` to
