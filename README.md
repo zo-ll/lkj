@@ -38,6 +38,7 @@ Implemented now:
 - `doctor` checks for runtime dependencies.
 - Basic silence/music-caption suppression for Whisper hallucinations.
 - Background daemon with local `toggle`, `cancel`, `status`, and `stop` controls.
+- Adaptive end-of-speech detection, so one toggle records and delivers an utterance.
 - Direct paste into the focused application, preserving Unicode and keyboard layouts.
 - Clipboard output on Linux, macOS, and Windows.
 - Desktop notifications for recording, transcription, clipboard delivery, and errors.
@@ -137,6 +138,12 @@ Record microphone audio first, then transcribe it:
 bin/lkj once --seconds 5
 ```
 
+Record one utterance, ending when you stop talking:
+
+```bash
+bin/lkj once --auto
+```
+
 ## Voice input daemon
 
 The daemon records from the configured device, transcribes locally, and inserts
@@ -147,13 +154,55 @@ lkj start
 lkj status
 ```
 
-Toggle once to start recording and again to stop, transcribe, and copy:
+Toggle once to start recording. Recording ends by itself when you stop
+talking, and the transcript goes straight to the sink:
 
 ```bash
 lkj toggle
-# speak
-lkj toggle
+# speak, then pause
 ```
+
+Toggling again still stops the recording immediately, so a long pause you want
+to keep is never a trap.
+
+### Auto-stop
+
+Auto-stop watches the microphone as it records and closes the utterance once
+you have been quiet for `auto_stop_silence_ms` (2000ms by default).
+
+Pressing the toggle shortcut ends an utterance immediately, and that is the
+intended way to finish: you know you are done, the endpointer has to guess. A
+thinking pause and an end-of-sentence pause are the same length, so any window
+short enough to feel prompt also cuts you off mid-thought. The window is the
+safety net for when you forget, not the primary trigger.
+
+The speech line is adaptive: it sits `auto_stop_margin_db` above the room's
+learned noise floor, never dropping below `auto_stop_gate_db`. A fixed
+threshold — what `ffmpeg`'s `silencedetect` filter does — fails outright in a
+room whose noise floor is louder than the threshold, because no frame is ever
+quiet enough to count as silence.
+
+Short bursts are ignored: a cough clears the onset bar but never accumulates
+enough speech to deliver a transcript, and a pause in the middle of a sentence
+is shorter than the silence window, so it does not split an utterance. Audio
+from just before onset and just after speech stops is kept, so neither the
+first nor the last word is clipped.
+
+Tune it in config, or per run:
+
+```bash
+lkj listen --silence-ms 1500     # more thinking time
+lkj listen --no-auto-stop        # back to two toggles
+```
+
+Transcribe a single utterance without the daemon:
+
+```bash
+lkj once --auto
+```
+
+To find your own numbers, `make proto-endpoint` runs a live tuning TUI against
+your microphone. See `internal/audio/prototype_endpointing`.
 
 Cancel the current recording without transcribing, or stop the daemon:
 
@@ -178,8 +227,9 @@ This installs a KDE application shortcut for `Ctrl+Alt+B`. You can inspect or
 change it under **System Settings → Keyboard → Shortcuts**. The equivalent
 manual shortcut command is `~/.local/bin/lkj toggle`.
 
-Press the shortcut, speak, and press it again. The first press after login
-starts the daemon automatically and begins recording. Notifications show each
+Press the shortcut and speak. Recording ends when you stop talking; press the
+shortcut again to end it sooner. The first press after login starts the daemon
+automatically and begins recording. Notifications show each
 state change, and the transcript is pasted into the app that still has focus.
 
 Direct insertion is the daemon default. On KDE/GNOME Wayland it uses `eitype`,
@@ -214,6 +264,7 @@ HTTP body:
 lkj version
 lkj once --file input.wav --model model.bin --out stdout
 lkj once --seconds 5
+lkj once --auto
 lkj start
 lkj toggle
 lkj status
@@ -224,7 +275,8 @@ lkj setup
 lkj doctor
 ```
 
-`once --seconds` records microphone audio to a temporary WAV before transcription.
+`once --seconds` records microphone audio to a temporary WAV before
+transcription. `once --auto` records until you stop talking instead.
 
 ## Config
 
@@ -244,11 +296,19 @@ Example:
   "threads": 2,
   "record_device": "default",
   "output": "stdout",
-  "http_url": "http://localhost:8765/input"
+  "http_url": "http://localhost:8765/input",
+  "auto_stop": true,
+  "auto_stop_silence_ms": 2000,
+  "auto_stop_margin_db": 9,
+  "auto_stop_gate_db": -55,
+  "auto_stop_max_seconds": 60
 }
 ```
 
 CLI flags override config.
+
+Auto-stop keys are described under [Auto-stop](#auto-stop). Set `auto_stop` to
+`false` to go back to starting and stopping with two toggles.
 
 Use `threads` / `--threads` to limit `whisper.cpp` CPU usage on constrained machines. Start with `ggml-tiny.en.bin` and a low thread count like `2`. Larger models such as `base.en` may be too heavy on memory-constrained systems.
 
@@ -257,7 +317,7 @@ Use `threads` / `--threads` to limit `whisper.cpp` CPU usage on constrained mach
 ```text
 cmd/lkj             CLI
 internal/config     JSON config
-internal/audio      recorder interface and wav source
+internal/audio      recorder interface, wav source, endpointer, streaming capture
 internal/stt        transcriber interface + whisper.cpp backend
 internal/output     sinks: stdout/file/http/clipboard/paste/type
 internal/pipeline   orchestration

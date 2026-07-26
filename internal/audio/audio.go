@@ -164,6 +164,61 @@ func recorderForTool(goos, tool, wavPath string, seconds float64, device string)
 	}
 }
 
+// findRawRecorder builds a command that streams mono 16-bit PCM to stdout
+// instead of writing a WAV. Endpointing needs the samples as they arrive, so
+// the WAV header is written by lkj once the utterance is cut.
+func findRawRecorder(goos, device string, sampleRate int, lookPath func(string) (string, error)) (recorderCommand, error) {
+	tools := []string{"ffmpeg", "rec"}
+	if goos == "linux" {
+		tools = []string{"ffmpeg", "arecord", "rec"}
+	}
+	for _, tool := range tools {
+		if _, err := lookPath(tool); err == nil {
+			return rawRecorderForTool(goos, tool, device, sampleRate)
+		}
+	}
+	return recorderCommand{}, errors.New("no supported recorder found; install ffmpeg, arecord, or sox/rec")
+}
+
+func rawRecorderForTool(goos, tool, device string, sampleRate int) (recorderCommand, error) {
+	rate := strconv.Itoa(sampleRate)
+	switch tool {
+	case "ffmpeg":
+		// -nostdin keeps ffmpeg from competing for the terminal when lkj runs
+		// in the foreground.
+		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
+		switch goos {
+		case "linux":
+			args = append(args, "-f", "pulse", "-i", valueOrDefault(device, "default"))
+		case "darwin":
+			args = append(args, "-f", "avfoundation", "-i", valueOrDefault(device, ":0"))
+		case "windows":
+			args = append(args, "-f", "dshow", "-i", windowsAudioDevice(device))
+		default:
+			return recorderCommand{}, fmt.Errorf("ffmpeg recorder is not configured for %s", goos)
+		}
+		args = append(args, "-ar", rate, "-ac", "1", "-f", "s16le", "-")
+		return recorderCommand{Name: tool, Args: args}, nil
+	case "arecord":
+		if goos != "linux" {
+			return recorderCommand{}, errors.New("arecord recorder is only supported on linux")
+		}
+		args := []string{"-q", "-t", "raw", "-f", "S16_LE", "-r", rate, "-c", "1"}
+		if device != "" {
+			args = append(args, "-D", device)
+		}
+		return recorderCommand{Name: tool, Args: args}, nil
+	case "rec":
+		if device != "" {
+			return recorderCommand{}, errors.New("rec recorder does not support record_device; use ffmpeg or arecord")
+		}
+		args := []string{"-q", "-r", rate, "-c", "1", "-b", "16", "-e", "signed-integer", "-t", "raw", "-"}
+		return recorderCommand{Name: tool, Args: args}, nil
+	default:
+		return recorderCommand{}, fmt.Errorf("unsupported recorder %q", tool)
+	}
+}
+
 func valueOrDefault(value, fallback string) string {
 	if value != "" {
 		return value

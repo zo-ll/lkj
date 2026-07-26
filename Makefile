@@ -1,4 +1,4 @@
-.PHONY: build install install-shortcut uninstall test fmt vet run
+.PHONY: build install install-shortcut uninstall test fmt vet run proto-endpoint
 
 LKJ_INSTALL_DIR ?= $(HOME)/.local/bin
 LKJ_APPLICATION_DIR ?= $(HOME)/.local/share/applications
@@ -31,3 +31,7 @@ vet:
 
 run:
 	go run ./cmd/lkj
+
+# Throwaway endpointing prototype; see internal/audio/prototype_endpointing.
+proto-endpoint:
+	go run ./internal/audio/prototype_endpointing

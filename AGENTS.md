@@ -37,7 +37,8 @@ Current files:
 
 ```text
 cmd/lkj             CLI
-internal/audio      audio source interface; existing WAV and command-backed recorders
+internal/audio      audio source interface; WAV and command-backed recorders;
+                    adaptive endpointer and streaming PCM capture
 internal/config     JSON config loader
 internal/stt        Transcriber interface; whisper.cpp subprocess backend
 internal/output     Sink interface; stdout/file/HTTP/clipboard/type sinks and notifications
@@ -57,8 +58,16 @@ bin/lkj once \
   --out stdout
 ```
 
-`once --seconds` records through ffmpeg, arecord, or SoX. `start` launches the
-background daemon; `toggle` starts/stops an utterance and routes its transcript.
+`once --seconds` records through ffmpeg, arecord, or SoX. `once --auto` records
+one utterance and stops when the speaker stops. `start` launches the background
+daemon; `toggle` opens an utterance, which auto-stop closes on its own (a second
+toggle still closes it early).
+
+Auto-stop streams raw PCM from the recorder instead of letting it write a WAV,
+so `internal/audio.Endpointer` can watch frame energy as it arrives. The
+speech line is adaptive (noise floor + margin, floored by a gate) because a
+fixed threshold never detects silence in a room noisier than the threshold.
+`internal/audio/prototype_endpointing` is a throwaway tuning TUI for it.
 
 ## Verified commands
 
@@ -99,8 +108,9 @@ Some early issues (#2-#5) overlap with scaffold work and may need closing/updati
 
 Recommended next task:
 
-1. Improve device listing and input diagnostics.
-2. Add keyboard-layout-aware active typing.
+1. Tune auto-stop against real speech with `make proto-endpoint`, then fold the
+   numbers into `audio.DefaultEndpointParams` and delete the prototype.
+2. Improve device listing and input diagnostics.
 3. Improve whisper.cpp structured output parsing.
 4. Add tests for CLI error and setup paths.
 
@@ -150,6 +160,7 @@ Likely UX direction:
 
 Recommended hotkey behavior:
 
+- one press to start, auto-stop to finish (implemented).
 - hold-to-talk default if feasible.
 - toggle-to-talk as option.
 - cancel current recording action.

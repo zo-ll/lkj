@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,8 +24,21 @@ type Recording interface {
 	Cancel()
 }
 
+// AutoStopper is a Recording that ends by itself when the speaker stops. The
+// daemon watches Done and runs the same finish path a second toggle would,
+// so the transcript reaches the sink without another keypress.
+type AutoStopper interface {
+	Recording
+	Done() <-chan struct{}
+}
+
 type StartRecording func(context.Context, string) (Recording, error)
 type Notify func(summary, body string)
+
+// Logf records what the daemon did. Notifications are transient and easy to
+// miss, so every state change and failure is also written to the daemon log,
+// which is the only record left once a notification disappears.
+type Logf func(format string, args ...any)
 
 type Response struct {
 	State   string `json:"state"`
@@ -40,6 +54,9 @@ type Server struct {
 	Sink           output.Sink
 	StartRecording StartRecording
 	Notify         Notify
+	Logf           Logf
+
+	deliveries chan string
 
 	mu       sync.Mutex
 	state    string
@@ -93,6 +110,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	ctx, s.cancel = context.WithCancel(ctx)
 	s.listener = listener
 	s.state = "idle"
+	s.deliveries = make(chan string, 8)
+	go s.deliverLoop(ctx)
 	s.notify("lkj ready", "Press your toggle shortcut to start recording")
 	go func() {
 		<-ctx.Done()
@@ -152,6 +171,11 @@ func (s *Server) toggle(ctx context.Context) Response {
 		s.session = session
 		s.state = "recording"
 		s.mu.Unlock()
+		if auto, ok := session.(AutoStopper); ok {
+			go s.watchAutoStop(ctx, session, auto.Done())
+			s.notify("Recording", "Stop talking when you are done")
+			return Response{State: "recording", Message: "recording started; stops when you stop talking"}
+		}
 		s.notify("Recording", "Press the toggle shortcut again to stop")
 		return Response{State: "recording", Message: "recording started"}
 	case "recording":
@@ -159,43 +183,98 @@ func (s *Server) toggle(ctx context.Context) Response {
 		s.session = nil
 		s.state = "transcribing"
 		s.mu.Unlock()
-		s.notify("Transcribing", "Converting speech to text")
-		return s.finish(ctx, session)
+		s.closeAndQueue(ctx, session)
+		return Response{State: "idle", Message: "utterance delivered when ready"}
 	default:
 		state := s.state
 		s.mu.Unlock()
+		s.logf("toggle ignored: daemon is %s", state)
 		return Response{State: state, Message: "busy"}
 	}
 }
 
-func (s *Server) finish(ctx context.Context, session Recording) Response {
+// watchAutoStop finishes an utterance that ended on its own. A manual toggle
+// or cancel may win the race, which is why the session is re-checked under the
+// lock before claiming it.
+func (s *Server) watchAutoStop(ctx context.Context, session Recording, done <-chan struct{}) {
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return
+	}
+	s.mu.Lock()
+	if s.state != "recording" || s.session != session {
+		s.mu.Unlock()
+		return
+	}
+	s.session = nil
+	s.state = "transcribing"
+	s.mu.Unlock()
+	s.closeAndQueue(ctx, session)
+}
+
+// closeAndQueue ends an utterance and hands it to the delivery queue. Both the
+// endpointer finishing on its own and the user pressing the shortcut land here,
+// so neither one leaves the daemon busy while a transcript is being typed.
+func (s *Server) closeAndQueue(ctx context.Context, session Recording) {
 	stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	path, err := session.Stop(stopCtx)
 	cancel()
-	if err != nil {
-		s.setIdle()
-		s.notify("lkj error", err.Error())
-		return Response{State: "idle", Error: err.Error()}
-	}
-	defer os.Remove(path)
-	text, err := s.Transcriber.Transcribe(ctx, path)
-	if err == nil {
-		text = strings.TrimSpace(text)
-		if text != "" {
-			err = s.Sink.Send(ctx, text)
-		}
-	}
+	// Back to idle before the transcript is delivered, not after. Transcribing
+	// and typing an utterance takes seconds, and a toggle pressed during that
+	// window used to be rejected as busy, silently losing whatever was said
+	// next. Delivery continues on its own queue, in order.
 	s.setIdle()
 	if err != nil {
+		s.logf("recording failed: %v", err)
 		s.notify("lkj error", err.Error())
-		return Response{State: "idle", Error: err.Error()}
+		return
 	}
+	s.notify("Transcribing", "Converting speech to text")
+	select {
+	case s.deliveries <- path:
+	default:
+		os.Remove(path)
+		s.logf("delivery queue is full; dropped an utterance")
+		s.notify("lkj error", "Too many utterances waiting to be delivered")
+	}
+}
+
+// deliverLoop transcribes and sends queued utterances one at a time, so
+// transcripts reach the sink in the order they were spoken.
+func (s *Server) deliverLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case path := <-s.deliveries:
+			s.deliverOne(ctx, path)
+		}
+	}
+}
+
+func (s *Server) deliverOne(ctx context.Context, path string) {
+	defer os.Remove(path)
+	started := time.Now()
+	text, err := s.Transcriber.Transcribe(ctx, path)
+	if err != nil {
+		s.logf("transcription failed: %v", err)
+		s.notify("lkj error", err.Error())
+		return
+	}
+	text = strings.TrimSpace(text)
 	if text == "" {
 		s.notify("No speech detected", "No output was sent")
-		return Response{State: "idle", Message: "no speech detected"}
+		return
 	}
+	s.logf("transcribed %q in %s; sending to sink", text, time.Since(started).Round(time.Millisecond))
+	if err := s.Sink.Send(ctx, text); err != nil {
+		s.logf("sink failed: %v", err)
+		s.notify("lkj error", err.Error())
+		return
+	}
+	s.logf("delivered in %s total", time.Since(started).Round(time.Millisecond))
 	s.notify("Transcript delivered", "Your voice input is ready")
-	return Response{State: "idle", Message: "transcript delivered", Text: text}
 }
 
 func (s *Server) cancelRecording() Response {
@@ -218,6 +297,15 @@ func (s *Server) notify(summary, body string) {
 	if s.Notify != nil {
 		s.Notify(summary, body)
 	}
+	s.logf("%s: %s", summary, body)
+}
+
+func (s *Server) logf(format string, args ...any) {
+	if s.Logf != nil {
+		s.Logf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
 }
 
 func (s *Server) setIdle() {

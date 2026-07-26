@@ -5,5 +5,13 @@
   "threads": 2,
   "record_device": "default",
   "output": "stdout",
-  "http_url": "http://localhost:8765/input"
+  "http_url": "http://localhost:8765/input",
+  "auto_stop": true,
+  "auto_stop_silence_ms": 2000,
+  "auto_stop_margin_db": 9,
+  "auto_stop_gate_db": -55,
+  "auto_stop_max_seconds": 60,
+  "paste_method": "type",
+  "paste_chord": "ctrl+shift+v",
+  "paste_delay_ms": 0
 }
