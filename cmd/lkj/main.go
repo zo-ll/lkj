@@ -409,9 +409,6 @@ func doctor(args []string) error {
 	} else {
 		fmt.Println("ok", "notifications")
 	}
-	if strings.Contains(filepath.Base(cfg.ModelPath), "base.en") {
-		fmt.Println("warn model_memory base.en previously OOM-killed this machine; prefer ggml-tiny.en.bin")
-	}
 	if cfg.RecordDevice != "" {
 		issues += printDeviceCheck(cfg.RecordDevice)
 	} else {
