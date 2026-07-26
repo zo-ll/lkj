@@ -25,6 +25,11 @@ func (f File) Send(ctx context.Context, text string) error {
 		return err
 	}
 	defer file.Close()
+	// OpenFile's mode applies only when creating a file. Tighten outputs made
+	// by older versions before appending more private speech.
+	if err := file.Chmod(0o600); err != nil {
+		return err
+	}
 	_, err = file.WriteString(line)
 	return err
 }

@@ -29,6 +29,28 @@ func TestHTTPSinkRefusesRedirect(t *testing.T) {
 	}
 }
 
+func TestHTTPSinkOverridesPermissiveClientRedirectPolicy(t *testing.T) {
+	var landed int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&landed, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer elsewhere.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return nil }}
+	err := HTTP{URL: redirector.URL, Client: client}.Send(context.Background(), "private speech")
+	if err == nil {
+		t.Fatal("expected the redirect to be refused")
+	}
+	if n := atomic.LoadInt32(&landed); n != 0 {
+		t.Fatalf("transcript was re-sent to the redirect target %d time(s)", n)
+	}
+}
+
 func TestCheckHTTPURLRejectsPlaintextToRemoteHost(t *testing.T) {
 	if err := CheckHTTPURL("http://example.test/hook", false); err == nil {
 		t.Fatal("plaintext to a remote host should be refused")
@@ -67,7 +89,7 @@ func TestHTTPSinkSendsConfiguredHeaders(t *testing.T) {
 	}))
 	defer server.Close()
 
-	sink := HTTP{URL: server.URL, Headers: map[string]string{"Authorization": "Bearer token"}}
+	sink := HTTP{URL: server.URL, Headers: HTTPHeaders{"Authorization": "Bearer token"}}
 	if err := sink.Send(context.Background(), "hello"); err != nil {
 		t.Fatal(err)
 	}

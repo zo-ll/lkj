@@ -16,7 +16,7 @@ func TestClipboardCommandPrefersWayland(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := clipboardCmd{name: "wl-copy"}
+	want := clipboardCmd{name: "/bin/wl-copy"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("command = %#v, want %#v", got, want)
 	}
@@ -44,7 +44,7 @@ func TestClipboardCommandFallsBackToXsel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := clipboardCmd{name: "xsel", args: []string{"--clipboard", "--input"}}
+	want := clipboardCmd{name: "/bin/xsel", args: []string{"--clipboard", "--input"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("command = %#v, want %#v", got, want)
 	}

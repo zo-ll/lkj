@@ -51,11 +51,12 @@ func newPasteSender() (func(context.Context, string) error, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckClipboard(); err != nil {
+	clipboard, err := NewClipboard()
+	if err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context, text string) error {
-		if err := (Clipboard{}).Send(ctx, text); err != nil {
+		if err := clipboard.Send(ctx, text); err != nil {
 			return err
 		}
 		if err := pressShortcut(ctx); err != nil {

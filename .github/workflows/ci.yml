@@ -15,10 +15,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          # Keep this at or above the floor documented in AGENTS.md. Go
-          # standard library vulnerabilities are the whole reason govulncheck
-          # runs below, and an old toolchain reintroduces them.
-          go-version: stable
+          # go.mod pins the audited security floor. Reading it here keeps local
+          # and CI builds on the same minimum toolchain.
+          go-version-file: go.mod
           check-latest: true
 
       - name: gofmt
@@ -45,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version-file: go.mod
           check-latest: true
 
       # lkj has no third-party modules, so this is almost entirely about the

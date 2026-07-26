@@ -108,8 +108,13 @@ func findRecorder(goos, wavPath string, seconds float64, device string, lookPath
 		tools = []string{"ffmpeg", "arecord", "rec"}
 	}
 	for _, tool := range tools {
-		if _, err := lookPath(tool); err == nil {
-			return recorderForTool(goos, tool, wavPath, seconds, device)
+		if path, err := lookPath(tool); err == nil {
+			command, err := recorderForTool(goos, tool, wavPath, seconds, device)
+			if err != nil {
+				return recorderCommand{}, err
+			}
+			command.Name = path
+			return command, nil
 		}
 	}
 	return recorderCommand{}, errors.New("no supported recorder found; install ffmpeg, arecord, or sox/rec")
@@ -173,8 +178,13 @@ func findRawRecorder(goos, device string, sampleRate int, lookPath func(string) 
 		tools = []string{"ffmpeg", "arecord", "rec"}
 	}
 	for _, tool := range tools {
-		if _, err := lookPath(tool); err == nil {
-			return rawRecorderForTool(goos, tool, device, sampleRate)
+		if path, err := lookPath(tool); err == nil {
+			command, err := rawRecorderForTool(goos, tool, device, sampleRate)
+			if err != nil {
+				return recorderCommand{}, err
+			}
+			command.Name = path
+			return command, nil
 		}
 	}
 	return recorderCommand{}, errors.New("no supported recorder found; install ffmpeg, arecord, or sox/rec")

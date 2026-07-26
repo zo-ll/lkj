@@ -18,12 +18,14 @@ import (
 // The body is transcribed speech, so the sink is deliberately strict about
 // where it will send it: only http and https, no redirects, and plaintext only
 // to loopback unless the user opts in.
+type HTTPHeaders map[string]string
+
 type HTTP struct {
 	URL    string
 	Client *http.Client
 	// Headers are sent with every request, so credentials need not be put in
 	// the URL where they would end up in the config file.
-	Headers map[string]string
+	Headers HTTPHeaders
 	// AllowInsecure permits plaintext http to a non-loopback host. Off by
 	// default: transcripts would cross the network in the clear.
 	AllowInsecure bool
@@ -74,18 +76,14 @@ func (h HTTP) Send(ctx context.Context, text string) error {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	if client.CheckRedirect == nil {
-		// A configured endpoint could answer 307/308 and have the transcript
-		// re-sent to somewhere else entirely.
-		client = &http.Client{
-			Timeout:   client.Timeout,
-			Transport: client.Transport,
-			Jar:       client.Jar,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return fmt.Errorf("http sink refuses redirect to %s: the transcript would be sent to another destination", req.URL.Redacted())
-			},
-		}
+	// Redirect refusal is a property of this sink, not a default a supplied
+	// client may override. Clone the client so enforcing it does not mutate the
+	// caller's shared instance.
+	clientCopy := *client
+	clientCopy.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return fmt.Errorf("http sink refuses redirect to %s: the transcript would be sent to another destination", req.URL.Redacted())
 	}
+	client = &clientCopy
 
 	body, err := json.Marshal(httpPayload{Text: text})
 	if err != nil {

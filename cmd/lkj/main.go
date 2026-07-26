@@ -179,8 +179,12 @@ func buildVAD(cfg config.Config) (*audio.SileroVAD, error) {
 	if cfg.VADModelPath == "" {
 		return nil, nil
 	}
+	bin, err := resolveExecutable(valueOrDefault(cfg.VADBin, "whisper-vad-speech-segments"))
+	if err != nil {
+		return nil, fmt.Errorf("vad binary: %w", err)
+	}
 	vad := &audio.SileroVAD{
-		Bin:       valueOrDefault(cfg.VADBin, "whisper-vad-speech-segments"),
+		Bin:       bin,
 		ModelPath: cfg.VADModelPath,
 		Threshold: cfg.VADThreshold,
 		Threads:   cfg.Threads,
@@ -281,7 +285,7 @@ func daemonStart(args []string) error {
 		return err
 	}
 	logPath := filepath.Join(logDir, "daemon.log")
-	logFile, err := openDaemonLog(logPath)
+	logFile, err := daemon.OpenLog(logPath)
 	if err != nil {
 		return err
 	}
@@ -314,37 +318,6 @@ func daemonStart(args []string) error {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return fmt.Errorf("daemon did not start; inspect %s", logPath)
-}
-
-// maxLogBytes caps the daemon log. It records what was said and when, so it
-// must not grow without bound.
-const maxLogBytes = 5 << 20
-
-// openDaemonLog opens the log for appending, keeping it private to the user.
-// The log describes when the microphone was live and, when transcript logging
-// is enabled, what was said.
-func openDaemonLog(path string) (*os.File, error) {
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("daemon log %s is a symbolic link; refusing to write through it", path)
-		}
-		if info.Size() > maxLogBytes {
-			// One generation of history is enough to debug a failure that
-			// just happened.
-			_ = os.Rename(path, path+".1")
-			_ = os.Chmod(path+".1", 0o600)
-		}
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	// A log created before this ran may still be world-readable.
-	if err := os.Chmod(path, 0o600); err != nil {
-		file.Close()
-		return nil, err
-	}
-	return file, nil
 }
 
 func daemonSocketArg(args []string) string {
@@ -555,10 +528,21 @@ func buildSource(inputFile string, seconds float64, auto bool, cfg config.Config
 func buildTranscriber(cfg config.Config) (stt.Transcriber, error) {
 	switch cfg.STTBackend {
 	case "", "whispercpp":
-		return stt.WhisperCPP{Bin: cfg.WhisperBin, ModelPath: cfg.ModelPath, Language: cfg.Language, Threads: cfg.Threads}, nil
+		bin, err := resolveExecutable(cfg.WhisperBin)
+		if err != nil {
+			return nil, fmt.Errorf("whisper.cpp binary: %w", err)
+		}
+		return stt.WhisperCPP{Bin: bin, ModelPath: cfg.ModelPath, Language: cfg.Language, Threads: cfg.Threads}, nil
 	default:
 		return nil, fmt.Errorf("unsupported stt backend %q", cfg.STTBackend)
 	}
+}
+
+func resolveExecutable(name string) (string, error) {
+	if name == "" || strings.ContainsRune(name, os.PathSeparator) {
+		return name, nil
+	}
+	return exec.LookPath(name)
 }
 
 func buildSink(cfg config.Config) (output.Sink, error) {
@@ -576,7 +560,7 @@ func buildSink(cfg config.Config) (output.Sink, error) {
 		}
 		return output.HTTP{
 			URL:           cfg.HTTPURL,
-			Headers:       cfg.HTTPHeaders,
+			Headers:       output.HTTPHeaders(cfg.HTTPHeaders),
 			AllowInsecure: cfg.HTTPAllowInsecure,
 		}, nil
 	case "file":

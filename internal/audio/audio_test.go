@@ -56,8 +56,8 @@ func TestFindRecorderPrefersFFmpegOnLinux(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Name != "ffmpeg" {
-		t.Fatalf("recorder = %q, want ffmpeg", rec.Name)
+	if rec.Name != "/usr/bin/ffmpeg" {
+		t.Fatalf("recorder = %q, want /usr/bin/ffmpeg", rec.Name)
 	}
 }
 
@@ -119,7 +119,7 @@ func TestFindRawRecorderPrefersFFmpegOnLinux(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Name != "ffmpeg" {
-		t.Fatalf("raw recorder = %q, want ffmpeg", rec.Name)
+	if rec.Name != "/usr/bin/ffmpeg" {
+		t.Fatalf("raw recorder = %q, want /usr/bin/ffmpeg", rec.Name)
 	}
 }

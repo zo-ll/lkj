@@ -11,7 +11,7 @@ func TestTypingCommandPrefersWtypeOnWayland(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := typeCommand{name: "wtype", args: []string{"hello world"}}
+	want := typeCommand{name: "/bin/wtype", args: []string{"--", "hello world"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("command = %#v, want %#v", got, want)
 	}
@@ -22,7 +22,7 @@ func TestTypingCommandPrefersEITypeOnWayland(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := typeCommand{name: "eitype", args: []string{"--", "ciao, mondo"}}
+	want := typeCommand{name: "/bin/eitype", args: []string{"--", "ciao, mondo"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("command = %#v, want %#v", got, want)
 	}
@@ -33,7 +33,7 @@ func TestTypingCommandUsesXdotoolOnX11(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := typeCommand{name: "xdotool", args: []string{"type", "--clearmodifiers", "--delay", "0", "--", "hello; $USER"}}
+	want := typeCommand{name: "/bin/xdotool", args: []string{"type", "--clearmodifiers", "--delay", "0", "--", "hello; $USER"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("command = %#v, want %#v", got, want)
 	}

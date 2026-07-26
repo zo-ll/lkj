@@ -74,34 +74,36 @@ func typingCommand(goos string, wayland bool, lookPath func(string) (string, err
 	switch goos {
 	case "linux":
 		if wayland {
-			if _, err := lookPath("eitype"); err == nil {
-				return typeCommand{name: "eitype", args: []string{"--", text}}, nil
+			if path, err := lookPath("eitype"); err == nil {
+				return typeCommand{name: path, args: []string{"--", text}}, nil
 			}
-			if _, err := lookPath("wtype"); err == nil {
-				return typeCommand{name: "wtype", args: []string{text}}, nil
+			if path, err := lookPath("wtype"); err == nil {
+				return typeCommand{name: path, args: []string{"--", text}}, nil
 			}
 		}
-		if _, err := lookPath("xdotool"); err == nil {
-			return typeCommand{name: "xdotool", args: []string{"type", "--clearmodifiers", "--delay", "0", "--", text}}, nil
+		if path, err := lookPath("xdotool"); err == nil {
+			return typeCommand{name: path, args: []string{"type", "--clearmodifiers", "--delay", "0", "--", text}}, nil
 		}
-		if _, err := lookPath("wtype"); err == nil {
-			return typeCommand{name: "wtype", args: []string{text}}, nil
+		if path, err := lookPath("wtype"); err == nil {
+			return typeCommand{name: path, args: []string{"--", text}}, nil
 		}
 		return typeCommand{}, errors.New("typing output requires eitype or wtype (Wayland), or xdotool (X11)")
 	case "darwin":
-		if _, err := lookPath("osascript"); err != nil {
+		path, err := lookPath("osascript")
+		if err != nil {
 			return typeCommand{}, errors.New("typing output requires osascript")
 		}
 		script := `on run argv
 tell application "System Events" to keystroke (item 1 of argv)
 end run`
-		return typeCommand{name: "osascript", args: []string{"-e", script, text}}, nil
+		return typeCommand{name: path, args: []string{"-e", script, "--", text}}, nil
 	case "windows":
-		if _, err := lookPath("powershell.exe"); err != nil {
+		path, err := lookPath("powershell.exe")
+		if err != nil {
 			return typeCommand{}, errors.New("typing output requires powershell.exe")
 		}
 		script := `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait($args[0])`
-		return typeCommand{name: "powershell.exe", args: []string{"-NoProfile", "-NonInteractive", "-Command", script, text}}, nil
+		return typeCommand{name: path, args: []string{"-NoProfile", "-NonInteractive", "-Command", script, text}}, nil
 	default:
 		return typeCommand{}, fmt.Errorf("typing output is not supported on %s", goos)
 	}

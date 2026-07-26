@@ -9,18 +9,6 @@ import (
 	"strings"
 )
 
-// Clipboard copies transcripts to the desktop clipboard, resolving its helper
-// on every send. Prefer NewClipboard, which resolves once.
-type Clipboard struct{}
-
-func (Clipboard) Send(ctx context.Context, text string) error {
-	command, err := clipboardCommand(runtime.GOOS, exec.LookPath)
-	if err != nil {
-		return err
-	}
-	return runClipboard(ctx, command, text)
-}
-
 type preparedClipboard struct{ command clipboardCmd }
 
 func (c preparedClipboard) Send(ctx context.Context, text string) error {
@@ -69,19 +57,20 @@ func clipboardCommand(goos string, lookPath func(string) (string, error)) (clipb
 			{name: "xsel", args: []string{"--clipboard", "--input"}},
 		}
 		for _, candidate := range candidates {
-			if _, err := lookPath(candidate.name); err == nil {
+			if path, err := lookPath(candidate.name); err == nil {
+				candidate.name = path
 				return candidate, nil
 			}
 		}
 		return clipboardCmd{}, errors.New("clipboard output requires wl-copy, xclip, or xsel")
 	case "darwin":
-		if _, err := lookPath("pbcopy"); err == nil {
-			return clipboardCmd{name: "pbcopy"}, nil
+		if path, err := lookPath("pbcopy"); err == nil {
+			return clipboardCmd{name: path}, nil
 		}
 		return clipboardCmd{}, errors.New("clipboard output requires pbcopy")
 	case "windows":
-		if _, err := lookPath("powershell.exe"); err == nil {
-			return clipboardCmd{name: "powershell.exe", args: []string{"-NoProfile", "-NonInteractive", "-Command", "$input | Set-Clipboard"}}, nil
+		if path, err := lookPath("powershell.exe"); err == nil {
+			return clipboardCmd{name: path, args: []string{"-NoProfile", "-NonInteractive", "-Command", "$input | Set-Clipboard"}}, nil
 		}
 		return clipboardCmd{}, errors.New("clipboard output requires powershell.exe")
 	default:

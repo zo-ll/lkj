@@ -386,9 +386,73 @@ func TestServerShutdownRemovesQueuedRecordings(t *testing.T) {
 		t.Fatal(err)
 	}
 	mu.Lock()
-	queued := wavs[1]
+	allWAVs := append([]string(nil), wavs...)
 	mu.Unlock()
-	waitForRemoval(t, queued)
+	for _, wav := range allWAVs {
+		waitForRemoval(t, wav)
+	}
+}
+
+type delayedStopRecording struct {
+	path        string
+	stopStarted chan struct{}
+	release     chan struct{}
+}
+
+func (r *delayedStopRecording) Stop(context.Context) (string, error) {
+	close(r.stopStarted)
+	<-r.release
+	return r.path, nil
+}
+
+func (*delayedStopRecording) Cancel() {}
+
+func TestServerShutdownWaitsForLateRecordingCleanup(t *testing.T) {
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "recording.wav")
+	if err := os.WriteFile(wav, []byte("wav"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recording := &delayedStopRecording{
+		path:        wav,
+		stopStarted: make(chan struct{}),
+		release:     make(chan struct{}),
+	}
+	socket := filepath.Join(dir, "lkj.sock")
+	server := &Server{
+		Socket:      socket,
+		Transcriber: fakeTranscriber{text: "unused"},
+		Sink:        fakeSink{text: make(chan string, 1)},
+		StartRecording: func(context.Context, string) (Recording, error) {
+			return recording, nil
+		},
+		Notify: func(string, string) {},
+		Logf:   func(string, ...any) {},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx) }()
+	waitForSocket(t, socket)
+
+	if _, err := Send(context.Background(), socket, "toggle"); err != nil {
+		t.Fatal(err)
+	}
+	stopResponse := make(chan error, 1)
+	go func() {
+		_, err := Send(context.Background(), socket, "toggle")
+		stopResponse <- err
+	}()
+	<-recording.stopStarted
+
+	cancel()
+	close(recording.release)
+	if err := <-stopResponse; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	waitForRemoval(t, wav)
 }
 
 func TestServerKeepsTranscriptsOutOfTheLogByDefault(t *testing.T) {

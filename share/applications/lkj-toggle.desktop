@@ -5,8 +5,5 @@ Comment=Start or stop lkj voice recording
 Exec=lkj toggle
 Icon=audio-input-microphone
 Terminal=false
-# lkj toggle exits immediately; without this Plasma shows a launch spinner
-# on every press.
-StartupNotify=false
 Categories=Utility;Accessibility;
 X-KDE-Shortcuts=Ctrl+Alt+B

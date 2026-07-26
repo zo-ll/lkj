@@ -205,7 +205,16 @@ func assertNoNewWAVs(t *testing.T, before map[string]bool) {
 	t.Fatalf("recordings left behind: %v", leaked)
 }
 
+func isolateProcessTemp(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+	t.Setenv("TEMP", dir)
+}
+
 func TestStreamSessionCancelLeavesNoRecording(t *testing.T) {
+	isolateProcessTemp(t)
 	before := tempWAVs(t)
 	params := DefaultEndpointParams()
 	// Speech that never stops, so the reader is mid-utterance when cancelled.
@@ -217,6 +226,7 @@ func TestStreamSessionCancelLeavesNoRecording(t *testing.T) {
 }
 
 func TestStreamSessionStopTimeoutLeavesNoRecording(t *testing.T) {
+	isolateProcessTemp(t)
 	before := tempWAVs(t)
 	params := DefaultEndpointParams()
 	session := startTestStream(t, params, noise(params, 20, speech), true)

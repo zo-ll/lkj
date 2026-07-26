@@ -61,7 +61,12 @@ type Server struct {
 	// dictated, including anything spoken into a password field.
 	LogTranscripts bool
 
-	deliveries chan string
+	deliveries   chan string
+	deliveryDone chan struct{}
+	deliveryMu   sync.Mutex
+	stopping     bool
+	handleWG     sync.WaitGroup
+	finishWG     sync.WaitGroup
 
 	mu       sync.Mutex
 	state    string
@@ -116,6 +121,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.listener = listener
 	s.state = "idle"
 	s.deliveries = make(chan string, 8)
+	s.deliveryDone = make(chan struct{})
+	s.stopping = false
 	go s.deliverLoop(ctx)
 	s.notify("lkj ready", "Press your toggle shortcut to start recording")
 	go func() {
@@ -128,11 +135,21 @@ func (s *Server) Serve(ctx context.Context) error {
 		if err != nil {
 			if ctx.Err() != nil {
 				s.cancelRecording()
+				// A command may already be finishing a recording. Let it hand
+				// the path to queueDelivery (which removes it once stopping)
+				// before the process returns.
+				s.handleWG.Wait()
+				s.finishWG.Wait()
+				<-s.deliveryDone
 				return nil
 			}
 			return err
 		}
-		go s.handle(ctx, conn)
+		s.handleWG.Add(1)
+		go func() {
+			defer s.handleWG.Done()
+			s.handle(ctx, conn)
+		}()
 	}
 }
 
@@ -197,7 +214,11 @@ func (s *Server) toggle(ctx context.Context) Response {
 		s.state = "recording"
 		s.mu.Unlock()
 		if auto, ok := session.(AutoStopper); ok {
-			go s.watchAutoStop(ctx, session, auto.Done())
+			s.finishWG.Add(1)
+			go func() {
+				defer s.finishWG.Done()
+				s.watchAutoStop(ctx, session, auto.Done())
+			}()
 			s.notify("Recording", "Stop talking when you are done")
 			return Response{State: "recording", Message: "recording started; stops when you stop talking"}
 		}
@@ -256,6 +277,34 @@ func (s *Server) closeAndQueue(ctx context.Context, session Recording) {
 		return
 	}
 	s.notify("Transcribing", "Converting speech to text")
+	s.queueDelivery(path)
+}
+
+// deliverLoop transcribes and sends queued utterances one at a time, so
+// transcripts reach the sink in the order they were spoken.
+func (s *Server) deliverLoop(ctx context.Context) {
+	defer close(s.deliveryDone)
+	for {
+		select {
+		case <-ctx.Done():
+			s.stopDeliveries()
+			return
+		case path := <-s.deliveries:
+			s.deliverOne(ctx, path)
+		}
+	}
+}
+
+// queueDelivery transfers ownership of path to the delivery loop. The mutex
+// closes the race between a recording finishing and daemon shutdown: once
+// stopping is set, no producer can enqueue behind the shutdown drain.
+func (s *Server) queueDelivery(path string) {
+	s.deliveryMu.Lock()
+	defer s.deliveryMu.Unlock()
+	if s.stopping {
+		os.Remove(path)
+		return
+	}
 	select {
 	case s.deliveries <- path:
 	default:
@@ -265,24 +314,13 @@ func (s *Server) closeAndQueue(ctx context.Context, session Recording) {
 	}
 }
 
-// deliverLoop transcribes and sends queued utterances one at a time, so
-// transcripts reach the sink in the order they were spoken.
-func (s *Server) deliverLoop(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			s.discardQueued()
-			return
-		case path := <-s.deliveries:
-			s.deliverOne(ctx, path)
-		}
-	}
-}
-
-// discardQueued removes recordings that will never be delivered. They are
-// audio of the user speaking, so shutting down must not strand them in the
-// temporary directory.
-func (s *Server) discardQueued() {
+// stopDeliveries prevents later enqueues and removes recordings that will
+// never be delivered. It runs on the delivery goroutine after any in-flight
+// delivery has observed cancellation and removed its recording.
+func (s *Server) stopDeliveries() {
+	s.deliveryMu.Lock()
+	defer s.deliveryMu.Unlock()
+	s.stopping = true
 	for {
 		select {
 		case path := <-s.deliveries:
