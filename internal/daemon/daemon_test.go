@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -386,4 +387,61 @@ func TestServerShutdownRemovesQueuedRecordings(t *testing.T) {
 	queued := wavs[1]
 	mu.Unlock()
 	waitForRemoval(t, queued)
+}
+
+func TestServerKeepsTranscriptsOutOfTheLogByDefault(t *testing.T) {
+	secret := "my banking password is hunter2"
+	for _, logTranscripts := range []bool{false, true} {
+		dir := t.TempDir()
+		wav := filepath.Join(dir, "recording.wav")
+		if err := os.WriteFile(wav, []byte("wav"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		socket := filepath.Join(dir, "lkj.sock")
+		delivered := make(chan string, 1)
+		var mu sync.Mutex
+		var logged strings.Builder
+		server := &Server{
+			Socket:      socket,
+			Transcriber: fakeTranscriber{text: secret},
+			Sink:        fakeSink{text: delivered},
+			StartRecording: func(context.Context, string) (Recording, error) {
+				return &fakeRecording{path: wav}, nil
+			},
+			Notify:         func(string, string) {},
+			LogTranscripts: logTranscripts,
+			Logf: func(format string, args ...any) {
+				mu.Lock()
+				defer mu.Unlock()
+				fmt.Fprintf(&logged, format+"\n", args...)
+			},
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- server.Serve(ctx) }()
+		waitForSocket(t, socket)
+
+		if _, err := Send(context.Background(), socket, "toggle"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Send(context.Background(), socket, "toggle"); err != nil {
+			t.Fatal(err)
+		}
+		<-delivered
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		mu.Lock()
+		text := logged.String()
+		mu.Unlock()
+		if got := strings.Contains(text, secret); got != logTranscripts {
+			t.Errorf("LogTranscripts=%v: transcript in log = %v, want %v\nlog: %s",
+				logTranscripts, got, logTranscripts, text)
+		}
+		if !logTranscripts && !strings.Contains(text, "characters") {
+			t.Errorf("default log should still record the transcript length; got: %s", text)
+		}
+	}
 }

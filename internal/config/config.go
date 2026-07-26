@@ -32,6 +32,11 @@ type Config struct {
 	// AutoStopMaxSeconds caps a single utterance.
 	AutoStopMaxSeconds int `json:"auto_stop_max_seconds"`
 
+	// LogTranscripts writes the text of every utterance into the daemon log,
+	// which has no expiry. Off by default so dictated passwords and private
+	// messages are not recorded permanently; useful when debugging.
+	LogTranscripts bool `json:"log_transcripts"`
+
 	// VADModelPath enables Silero speech detection instead of frame energy.
 	// Energy cannot endpoint on a microphone whose noise floor reaches speech
 	// level; Silero decides whether audio is speech rather than whether it is

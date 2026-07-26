@@ -55,6 +55,10 @@ type Server struct {
 	StartRecording StartRecording
 	Notify         Notify
 	Logf           Logf
+	// LogTranscripts writes the text of every utterance to the log. Off by
+	// default: the log has no expiry, so this records everything ever
+	// dictated, including anything spoken into a password field.
+	LogTranscripts bool
 
 	deliveries chan string
 
@@ -282,7 +286,7 @@ func (s *Server) deliverOne(ctx context.Context, path string) {
 		s.notify("No speech detected", "No output was sent")
 		return
 	}
-	s.logf("transcribed %q in %s; sending to sink", text, time.Since(started).Round(time.Millisecond))
+	s.logf("transcribed %s in %s; sending to sink", s.describe(text), time.Since(started).Round(time.Millisecond))
 	if err := s.Sink.Send(ctx, text); err != nil {
 		s.logf("sink failed: %v", err)
 		s.notify("lkj error", err.Error())
@@ -313,6 +317,15 @@ func (s *Server) notify(summary, body string) {
 		s.Notify(summary, body)
 	}
 	s.logf("%s: %s", summary, body)
+}
+
+// describe renders a transcript for the log. Length alone is enough to follow
+// what the daemon did; the words themselves are the user's private speech.
+func (s *Server) describe(text string) string {
+	if s.LogTranscripts {
+		return fmt.Sprintf("%q", text)
+	}
+	return fmt.Sprintf("%d characters", len([]rune(text)))
 }
 
 func (s *Server) logf(format string, args ...any) {

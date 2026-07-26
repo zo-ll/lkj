@@ -96,6 +96,7 @@ Options for listen and start:
   all of the above, plus
   --socket path        daemon socket path
   --no-auto-stop       record until the toggle shortcut is pressed again
+  --log-transcripts    record every transcript in the daemon log (off by default)
 `)
 }
 
@@ -114,6 +115,7 @@ func listen(args []string) error {
 	fileOut := fs.String("file-out", "", "file output path")
 	noAutoStop := fs.Bool("no-auto-stop", false, "record until the toggle shortcut is pressed again")
 	silenceMS := fs.Int("silence-ms", 0, "pause that ends an utterance")
+	logTranscripts := fs.Bool("log-transcripts", false, "record every transcript in the daemon log")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -133,12 +135,19 @@ func listen(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	if *logTranscripts {
+		cfg.LogTranscripts = true
+	}
 	server := &daemon.Server{
-		Socket:      *socket,
-		Device:      cfg.RecordDevice,
-		Transcriber: transcriber,
-		Sink:        sink,
-		Notify:      output.Notify,
+		Socket:         *socket,
+		Device:         cfg.RecordDevice,
+		Transcriber:    transcriber,
+		Sink:           sink,
+		Notify:         output.Notify,
+		LogTranscripts: cfg.LogTranscripts,
+	}
+	if cfg.LogTranscripts {
+		fmt.Println("log_transcripts", "on: every transcript is written to the daemon log")
 	}
 	fmt.Println("lkj listening at", *socket)
 	fmt.Println("output", cfg.Output)
@@ -272,7 +281,7 @@ func daemonStart(args []string) error {
 		return err
 	}
 	logPath := filepath.Join(logDir, "daemon.log")
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	logFile, err := openDaemonLog(logPath)
 	if err != nil {
 		return err
 	}
@@ -305,6 +314,37 @@ func daemonStart(args []string) error {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return fmt.Errorf("daemon did not start; inspect %s", logPath)
+}
+
+// maxLogBytes caps the daemon log. It records what was said and when, so it
+// must not grow without bound.
+const maxLogBytes = 5 << 20
+
+// openDaemonLog opens the log for appending, keeping it private to the user.
+// The log describes when the microphone was live and, when transcript logging
+// is enabled, what was said.
+func openDaemonLog(path string) (*os.File, error) {
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("daemon log %s is a symbolic link; refusing to write through it", path)
+		}
+		if info.Size() > maxLogBytes {
+			// One generation of history is enough to debug a failure that
+			// just happened.
+			_ = os.Rename(path, path+".1")
+			_ = os.Chmod(path+".1", 0o600)
+		}
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	// A log created before this ran may still be world-readable.
+	if err := os.Chmod(path, 0o600); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 func daemonSocketArg(args []string) string {

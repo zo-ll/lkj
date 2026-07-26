@@ -227,7 +227,13 @@ lkj stop
 ```
 
 `lkj listen` runs the same service in the foreground for debugging. Daemon logs
-are written to `~/.cache/lkj/daemon.log`. The control socket defaults to
+are written to `~/.cache/lkj/daemon.log`, private to your user and capped at
+5MB with one generation of history.
+
+The log records when the microphone was live and how long each transcript was,
+but **not what was said**. Pass `--log-transcripts` (or set `log_transcripts`)
+to include the text while debugging — the log has no expiry, so that records
+everything dictated, including anything spoken into a password field. The control socket defaults to
 `$XDG_RUNTIME_DIR/lkj.sock`; override it with `--socket` or `LKJ_SOCKET`.
 
 ### Bind a global toggle shortcut
