@@ -16,5 +16,8 @@
   "paste_delay_ms": 0,
   "vad_model_path": "models/ggml-silero-v5.1.2.bin",
   "vad_bin": "whisper-vad-speech-segments",
-  "vad_threshold": 0
+  "vad_threshold": 0,
+  "http_headers": {},
+  "http_allow_insecure": false,
+  "log_transcripts": false
 }

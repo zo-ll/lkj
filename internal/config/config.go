@@ -32,6 +32,13 @@ type Config struct {
 	// AutoStopMaxSeconds caps a single utterance.
 	AutoStopMaxSeconds int `json:"auto_stop_max_seconds"`
 
+	// HTTPHeaders are sent with every HTTP sink request, so credentials do not
+	// have to be embedded in http_url.
+	HTTPHeaders map[string]string `json:"http_headers"`
+	// HTTPAllowInsecure permits plaintext http to a non-loopback host, which
+	// sends transcripts across the network unencrypted.
+	HTTPAllowInsecure bool `json:"http_allow_insecure"`
+
 	// LogTranscripts writes the text of every utterance into the daemon log,
 	// which has no expiry. Off by default so dictated passwords and private
 	// messages are not recorded permanently; useful when debugging.

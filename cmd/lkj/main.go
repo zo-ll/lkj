@@ -572,7 +572,16 @@ func buildSink(cfg config.Config) (output.Sink, error) {
 		if cfg.HTTPURL == "" {
 			return nil, errors.New("http output requires --url or http_url config")
 		}
-		return output.HTTP{URL: cfg.HTTPURL}, nil
+		// Validate here so a bad endpoint fails at startup instead of after an
+		// utterance has already been recorded.
+		if err := output.CheckHTTPURL(cfg.HTTPURL, cfg.HTTPAllowInsecure); err != nil {
+			return nil, err
+		}
+		return output.HTTP{
+			URL:           cfg.HTTPURL,
+			Headers:       cfg.HTTPHeaders,
+			AllowInsecure: cfg.HTTPAllowInsecure,
+		}, nil
 	case "file":
 		if cfg.FilePath == "" {
 			return nil, errors.New("file output requires --file-out or file_path config")

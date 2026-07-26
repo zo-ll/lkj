@@ -279,6 +279,12 @@ HTTP body:
 {"text":"transcribed text"}
 ```
 
+The request body is transcribed speech, so the sink is strict about where it
+sends it: only `http` and `https`, redirects refused so an endpoint cannot have
+a transcript re-sent elsewhere, and plaintext only to loopback unless
+`http_allow_insecure` is set. Use `http_headers` for credentials rather than
+putting them in `http_url`.
+
 ## Commands
 
 ```bash
